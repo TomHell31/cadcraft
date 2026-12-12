@@ -20,6 +20,8 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+/// KV fork: toolbars from `.cuix` customization packages.
+pub mod cuix;
 pub mod disk_stamp;
 pub mod doc_path;
 pub mod drawlock;

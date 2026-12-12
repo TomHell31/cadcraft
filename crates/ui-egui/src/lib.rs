@@ -54,6 +54,8 @@ pub mod textdlg;
 pub mod xrefs;
 
 pub mod blocks_palette;
+/// KV fork: the My Toolbars palette (.cuix packages).
+pub mod user_toolbars;
 
 pub mod dyngrips;
 pub mod dyninput;

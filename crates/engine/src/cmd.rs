@@ -6,6 +6,8 @@ mod annotate;
 mod array;
 mod audit;
 pub(crate) mod blocks;
+/// KV fork: toolbar packages (CUILOAD, CUIUNLOAD, CUITOOLBAR).
+pub mod cui;
 pub mod clipboard;
 pub mod constraints;
 mod dimstyle_cli;
@@ -227,6 +229,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(text_justify::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
+        v.extend(cui::specs());
         v
     })
 }

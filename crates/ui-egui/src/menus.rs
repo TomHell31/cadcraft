@@ -126,6 +126,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.start", "Start", &["Window", "Start"], None),
     ("ui.dialog.layers", "Layer Properties Manager", &["Window", "Layers"], None),
     ("ui.dialog.blocks", "Blocks", &["Window", "Blocks"], None),
+    ("ui.dialog.usertoolbars", "My Toolbars", &["Window", "My Toolbars"], None),
     ("ui.dialog.qselect", "Quick Select...", &[], None),
     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
@@ -161,6 +162,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
         return Some(r);
     }
     if let Some(r) = crate::blocks_palette::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::user_toolbars::route(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::attedit::route(app, id, params) {

@@ -73,6 +73,10 @@ pub const FILES: &[&str] = &[
 pub const REFUSED: &[(&str, &str)] = &[
     ("drawingrecovery", "it works on the autosave folder (SAVEFILEPATH), which is the server's own"),
     ("blocklibraries", "it keeps its list of libraries in the settings folder, which is the server's own"),
+    // KV fork: toolbar packages.
+    ("cuiload", "it keeps its list of toolbar packages in the settings folder, which is the server's own"),
+    ("cuiunload", "it keeps its list of toolbar packages in the settings folder, which is the server's own"),
+    ("cuitoolbar", "it keeps its list of toolbar packages in the settings folder, which is the server's own"),
 ];
 
 /// Commands that touch no file.
