@@ -1,0 +1,58 @@
+# KV fork only: builds cadcraft.exe + cadcraft-cli.exe for Windows x64 on every push to kv-cui
+# (or by hand from the Actions tab) and uploads them as a downloadable zip artifact.
+name: KV Windows build
+
+on:
+  push:
+    branches: [kv-cui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kv-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fonts (storytold/craft-fonts)
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          path: craft-fonts
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        shell: bash
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: cargo build --release --locked -p cadcraft -p cadcraft-cli
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out
+          cp target/release/cadcraft.exe target/release/cadcraft-cli.exe out/
+          echo "branch: ${GITHUB_REF_NAME}" > out/BUILD.txt
+          echo "commit: ${GITHUB_SHA}" >> out/BUILD.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cadcraft-kv-windows-x64-${{ github.sha }}
+          path: out/
+          retention-days: 30
