@@ -77,6 +77,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("cuiload", "it keeps its list of toolbar packages in the settings folder, which is the server's own"),
     ("cuiunload", "it keeps its list of toolbar packages in the settings folder, which is the server's own"),
     ("cuitoolbar", "it keeps its list of toolbar packages in the settings folder, which is the server's own"),
+    ("blkgal", "it reads every drawing under the catalogue's folder, wherever that is"),
 ];
 
 /// Commands that touch no file.

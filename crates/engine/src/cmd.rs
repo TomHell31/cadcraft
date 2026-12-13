@@ -8,6 +8,8 @@ mod audit;
 pub(crate) mod blocks;
 /// KV fork: toolbar packages (CUILOAD, CUIUNLOAD, CUITOOLBAR).
 pub mod cui;
+/// KV fork: block gallery catalogues (BLKGAL).
+pub mod blkgal;
 pub mod clipboard;
 pub mod constraints;
 mod dimstyle_cli;
@@ -230,6 +232,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v.extend(cui::specs());
+        v.extend(blkgal::specs());
         v
     })
 }

@@ -32,12 +32,14 @@ pub enum Panel {
     Blocks,
     /// KV fork: toolbars of loaded .cuix packages.
     UserToolbars,
+    /// KV fork: groups of a block gallery catalogue.
+    BlockGallery,
 }
 
 impl Panel {
     pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 8] = [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks, Self::UserToolbars];
+    const EVERY: [Self; 9] = [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks, Self::UserToolbars, Self::BlockGallery];
     pub fn id(self) -> &'static str {
         match self {
             Self::Canvas => "canvas",
@@ -48,6 +50,7 @@ impl Panel {
             Self::ExternalRefs => "externalReferences",
             Self::Blocks => "blocks",
             Self::UserToolbars => "userToolbars",
+            Self::BlockGallery => "blockGallery",
         }
     }
     fn label(self) -> &'static str {
@@ -60,6 +63,7 @@ impl Panel {
             Self::ExternalRefs => "External References",
             Self::Blocks => "Blocks",
             Self::UserToolbars => "My Toolbars",
+            Self::BlockGallery => "Block Gallery",
         }
     }
     /// The icon a palette shows in a column collapsed to icons.
@@ -74,10 +78,11 @@ impl Panel {
             Self::ExternalRefs => Some(Icon::Attach),
             Self::Blocks => Some(Icon::Blocks),
             Self::UserToolbars => Some(Icon::Switcher),
+            Self::BlockGallery => Some(Icon::Blocks),
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::UserToolbars];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::UserToolbars, Self::BlockGallery];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -168,6 +173,7 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::UserToolbars => &[(Panel::Blocks, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        Panel::BlockGallery => &[(Panel::UserToolbars, true), (Panel::Blocks, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
         return Some(found);
@@ -547,6 +553,7 @@ impl PanelGlyph {
         static EXTERNAL_REFS: PanelGlyph = PanelGlyph(Icon::Attach);
         static BLOCKS: PanelGlyph = PanelGlyph(Icon::Blocks);
         static USER_TOOLBARS: PanelGlyph = PanelGlyph(Icon::Switcher);
+        static BLOCK_GALLERY: PanelGlyph = PanelGlyph(Icon::Blocks);
         match panel {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
@@ -556,6 +563,7 @@ impl PanelGlyph {
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
             Panel::Blocks => Some(&BLOCKS),
             Panel::UserToolbars => Some(&USER_TOOLBARS),
+            Panel::BlockGallery => Some(&BLOCK_GALLERY),
         }
     }
 }
@@ -708,6 +716,7 @@ impl DockPanels<Panel> for Panels<'_> {
                     .auto_shrink([false, false])
                     .show(ui, |ui| crate::user_toolbars::section(app, ui));
             }
+            Panel::BlockGallery => crate::block_gallery::section(app, ui),
         }
         let viewport = ui.ctx().viewport_id();
         if viewport != egui::ViewportId::ROOT {
@@ -744,6 +753,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::Layers | Panel::Properties | Panel::ExternalRefs => (vec2(220.0, 100.0), 720.0),
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
         Panel::UserToolbars => (vec2(200.0, 120.0), 720.0),
+        Panel::BlockGallery => (vec2(240.0, 200.0), 720.0),
     };
     SizeLimits::new(min, vec2(max_width, SizeLimits::BOUND))
 }

@@ -34,7 +34,8 @@ struct State {
 }
 
 enum Act {
-    Run(String),
+    /// A button's macro, and the package it is in.
+    Run(String, String),
     Load(String),
     Pick,
     Unload(String),
@@ -79,7 +80,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
 
     ui.data_mut(|d| d.insert_temp(state_id, st));
     match act {
-        Some(Act::Run(m)) => run_macro(app, &m),
+        Some(Act::Run(m, path)) => run_macro(app, ui.ctx(), &path, &m),
         Some(Act::Pick) => {
             if let Some(path) = app.services.pick_open.as_ref().and_then(|f| f()) {
                 let _ = app.run("cuiload", json!({ "path": path }));
@@ -156,7 +157,7 @@ fn toolbar_row(ui: &mut egui::Ui, path: &str, pkg: &Arc<CuiPackage>, t: &Toolbar
                 if r.clicked()
                     && let Some(c) = command
                 {
-                    *act = Some(Act::Run(c.clone()));
+                    *act = Some(Act::Run(c.clone(), path.to_string()));
                 }
             }
             ToolbarItem::Flyout { name, target, small_image, large_image } => {
@@ -319,10 +320,27 @@ fn unsupported_word(w: &str) -> bool {
     l == "netload" || l.ends_with("_net")
 }
 
-/// Run a button macro as typed input.
-fn run_macro(app: &mut CadApp, text: &str) {
-    for step in macro_steps(text) {
+/// The gallery word of a button (`BLKGAL_NET;catalogue;group;`), which the Block Gallery serves.
+fn gallery_word(w: &str) -> bool {
+    let l = w.trim_start_matches(['_', '.']).to_ascii_lowercase();
+    l == "blkgal_net" || l == "blkgal"
+}
+
+/// Run a button macro of the package at `package` as typed input.
+fn run_macro(app: &mut CadApp, ctx: &egui::Context, package: &str, text: &str) {
+    let mut steps = macro_steps(text).into_iter();
+    while let Some(step) = steps.next() {
         match step {
+            MacroStep::Line(l) if gallery_word(&l) => {
+                let mut arg = || match steps.next() {
+                    Some(MacroStep::Line(a)) => a,
+                    _ => String::new(),
+                };
+                let (file, group) = (arg(), arg());
+                let base = std::path::Path::new(package).parent().map(|p| p.to_string_lossy().into_owned());
+                crate::block_gallery::show(app, ctx, &file, base.as_deref(), &group);
+                return;
+            }
             MacroStep::Cancel => app.session.cancel(),
             MacroStep::Line(l) if unsupported_word(&l) => {
                 app.session.echo(crate::tf!("This button runs {name}, a .NET add-in that CADCraft cannot load.", name = l));
