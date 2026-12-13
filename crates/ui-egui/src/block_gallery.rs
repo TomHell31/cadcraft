@@ -2,9 +2,17 @@
 //! read by the engine's BLKGAL) with each drawing's description; a click places the drawing as a
 //! block, as INSERT does. Toolbar buttons `BLKGAL_NET;arx_lib.json;GROUP;` open it on that group.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
 use cadcraft_engine::Input;
 use cadcraft_engine::cmd::blkgal;
+use cadcraft_engine::doc::Block;
 use serde_json::{Value, json};
+
+use crate::blocks_palette::{Shape, outline, paint_preview};
 
 use crate::CadApp;
 use crate::docking::Panel;
@@ -18,6 +26,84 @@ pub(crate) struct State {
     pub group: String,
     filter: String,
     new_file: String,
+    /// A list of names instead of picture tiles.
+    list: bool,
+}
+
+/// How long the worker may spend on one drawing's picture.
+const WORKER_DEADLINE: Duration = Duration::from_millis(600);
+/// Most pictures kept; past this the oldest group's are dropped.
+const MAX_PICTURES: usize = 6000;
+const TILE: f32 = 84.0;
+
+/// Pictures by drawing path (`None`: the drawing has none), built on a worker thread.
+#[derive(Default)]
+struct Previews {
+    shapes: HashMap<String, Option<Arc<Shape>>>,
+    /// The group the worker builds, and how to stop it.
+    working: Option<(String, Arc<AtomicBool>)>,
+}
+
+static PREVIEWS: Mutex<Option<Previews>> = Mutex::new(None);
+
+/// The picture of `path` if built: `Some(None)` when it has none, `None` while it waits.
+fn preview(path: &str) -> Option<Option<Arc<Shape>>> {
+    PREVIEWS.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|p| p.shapes.get(path).cloned())
+}
+
+/// Start building the pictures of `paths` (group `key`) unless that is under way; a worker on
+/// another group is stopped.
+fn build_previews(ctx: &egui::Context, key: &str, paths: Vec<String>) {
+    let mut guard = PREVIEWS.lock().unwrap_or_else(PoisonError::into_inner);
+    let p = guard.get_or_insert_with(Previews::default);
+    if p.working.as_ref().is_some_and(|(k, _)| k == key) {
+        return;
+    }
+    if let Some((_, stop)) = p.working.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    let todo: Vec<String> = paths.into_iter().filter(|x| !p.shapes.contains_key(x)).collect();
+    if todo.is_empty() {
+        return;
+    }
+    if p.shapes.len() + todo.len() > MAX_PICTURES {
+        p.shapes.clear();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    p.working = Some((key.to_string(), stop.clone()));
+    drop(guard);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let ctx = ctx.clone();
+        let key = key.to_string();
+        let _ = std::thread::Builder::new().name("block-gallery-previews".into()).spawn(move || {
+            for path in todo {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let shape = std::panic::catch_unwind(|| picture_of(&path, &stop)).ok().flatten();
+                if let Some(p) = PREVIEWS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                    p.shapes.insert(path, shape.map(Arc::new));
+                }
+                ctx.request_repaint();
+            }
+            if let Some(p) = PREVIEWS.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+                && p.working.as_ref().is_some_and(|(k, _)| *k == key)
+            {
+                p.working = None;
+            }
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ctx, todo, stop);
+}
+
+/// A drawing's model space drawn as a block picture.
+fn picture_of(path: &str, stop: &Arc<AtomicBool>) -> Option<Shape> {
+    let d = cadcraft_engine::cmd::read_library_file(path).ok()?;
+    let mut b = Block::new("*preview");
+    b.entities = d.model.clone();
+    outline(&d, &b, stop, Some(WORKER_DEADLINE))
 }
 
 fn state_id() -> egui::Id {
@@ -114,8 +200,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        let w = (ui.available_width() - 16.0).max(60.0);
+        let w = (ui.available_width() - 70.0).max(60.0);
         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(crate::tl!("Filter")).desired_width(w));
+        ui.toggle_value(&mut st.list, crate::tl!("List")).on_hover_text(crate::tl!("Show names in a list instead of pictures"));
     });
     ui.add_space(4.0);
 
@@ -135,23 +222,58 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             ui.weak(line);
         });
+        let key = format!("{}|{}", st.file, group.code);
+        build_previews(ui.ctx(), &key, group.items.iter().filter_map(|i| i.path.clone()).collect());
+        let color = ui.visuals().text_color();
         egui::ScrollArea::vertical().id_salt("kv-gallery-items").auto_shrink([false, false]).show(ui, |ui| {
-            for item in items {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    let text = if item.description.is_empty() { item.name.clone() } else { format!("{} — {}", item.name, item.description) };
-                    let w = (ui.available_width() - 8.0).max(60.0);
-                    let found = item.path.is_some();
-                    let r = ui.add_enabled_ui(found, |ui| ui.add_sized([w, 20.0], egui::Button::new(text).frame_when_inactive(false).truncate())).inner;
-                    let r = match &item.path {
-                        Some(p) => r.on_hover_text(p.as_str()),
-                        None => r.on_disabled_hover_text(crate::tl!("No drawing with this name was found beside the catalogue")),
-                    };
-                    if r.clicked() {
-                        place = Some(item.clone());
-                    }
-                });
+            if st.list {
+                for item in &items {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        let text = if item.description.is_empty() { item.name.clone() } else { format!("{} — {}", item.name, item.description) };
+                        let w = (ui.available_width() - 8.0).max(60.0);
+                        let r = ui
+                            .add_enabled_ui(item.path.is_some(), |ui| {
+                                ui.add_sized([w, 20.0], egui::Button::new(text).frame_when_inactive(false).truncate().wrap_mode(egui::TextWrapMode::Truncate)).on_hover_text(item.path.clone().unwrap_or_default())
+                            })
+                            .inner;
+                        if r.clicked() {
+                            place = Some((*item).clone());
+                        }
+                    });
+                }
+                return;
             }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for item in &items {
+                    let found = item.path.is_some();
+                    let (rect, r) = ui.allocate_exact_size(egui::vec2(TILE, TILE + 16.0), if found { egui::Sense::click() } else { egui::Sense::hover() });
+                    let name = item.name.clone();
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, found, &name));
+                    if r.hovered() && found {
+                        ui.painter().rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    let pic = egui::Rect::from_min_size(rect.min, egui::vec2(TILE, TILE));
+                    let shape = item.path.as_deref().and_then(preview);
+                    if shape.is_none() && found {
+                        ui.ctx().request_repaint_after(Duration::from_millis(200));
+                    }
+                    let shape = shape.flatten();
+                    paint_preview(ui, pic.shrink(6.0), shape.as_deref(), if found { color } else { ui.visuals().weak_text_color() });
+                    let galley = ui.painter().layout(item.name.clone(), egui::FontId::proportional(11.0), color, TILE);
+                    let at = egui::pos2(rect.center().x - galley.size().x.min(TILE) / 2.0, pic.bottom());
+                    ui.painter().with_clip_rect(rect).galley(at, galley, color);
+                    let tip = match (&item.path, item.description.is_empty()) {
+                        (None, _) => format!("{}\n{}", item.name, crate::tl!("No drawing with this name was found beside the catalogue")),
+                        (Some(_), true) => item.name.clone(),
+                        (Some(_), false) => format!("{}\n{}", item.name, item.description),
+                    };
+                    if r.on_hover_text(tip).clicked() && found {
+                        place = Some((*item).clone());
+                    }
+                }
+            });
         });
     } else {
         ui.horizontal(|ui| {
@@ -192,3 +314,4 @@ fn insert(app: &mut CadApp, item: &blkgal::GalleryItem) {
         app.set_status(e.to_string());
     }
 }
+

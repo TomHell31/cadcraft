@@ -42,7 +42,7 @@ const TEXT_WORK: usize = 4;
 /// The shortest dash pattern the pass that finds the size draws: none, they do not change it.
 const NO_DASHES: f64 = 1e30;
 /// How long a preview pass may keep the interface waiting before it is given up.
-const PREVIEW_DEADLINE: Duration = Duration::from_millis(100);
+pub(crate) const PREVIEW_DEADLINE: Duration = Duration::from_millis(100);
 /// Most previews built in one frame; the others wait for the next frames.
 const BUILDS_PER_FRAME: usize = 4;
 /// Most points the previews in memory hold together.
@@ -514,7 +514,7 @@ fn read_library(path: &str) -> Loaded {
 /// as in the drawing), each with its colour (`None`: the interface's text colour, which stands
 /// for white and black, colour 7).
 #[derive(Clone, Debug, Default)]
-struct Shape {
+pub(crate) struct Shape {
     lines: Vec<(Option<Color32>, Vec<Pos2>)>,
     /// Three points per triangle.
     tris: Vec<(Option<Color32>, Vec<Pos2>)>,
@@ -659,7 +659,7 @@ fn affordable(d: &Drawing, ents: &[&Entity]) -> bool {
 /// The block as the canvas draws it (nested blocks, splines, text and fills included), each
 /// object in its colour. A huge block's picture holds only a first part. `None`: the block is too
 /// big, or drawing it was cancelled, took too long or failed.
-fn outline(d: &Drawing, b: &Block, cancel: &Arc<AtomicBool>, deadline: Option<Duration>) -> Option<Shape> {
+pub(crate) fn outline(d: &Drawing, b: &Block, cancel: &Arc<AtomicBool>, deadline: Option<Duration>) -> Option<Shape> {
     let ents: Vec<&Entity> = b.entities.iter().take(PREVIEW_ENTITIES.saturating_add(1)).map(|e| &**e).collect();
     if ents.len() > PREVIEW_ENTITIES {
         return None;
@@ -786,7 +786,7 @@ fn shape_of(ui: &egui::Ui, item: &Item, painting: &mut Painting<'_>) -> Option<A
 }
 
 /// Draw the preview in `rect`, or a placeholder when there is none.
-fn paint_preview(ui: &egui::Ui, rect: egui::Rect, shape: Option<&Shape>, color: Color32) {
+pub(crate) fn paint_preview(ui: &egui::Ui, rect: egui::Rect, shape: Option<&Shape>, color: Color32) {
     let side = rect.width().min(rect.height()) * 0.86;
     let origin = rect.center() - vec2(side, side) / 2.0;
     let painter = ui.painter_at(rect);
