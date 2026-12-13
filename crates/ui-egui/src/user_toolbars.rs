@@ -42,6 +42,10 @@ enum Act {
     Show(String, String, bool),
     /// Put a toolbar on a side ("top", "left", "right") or back in the palette.
     Place(String, String, &'static str),
+    /// Dock a dragged toolbar on a side, at an index among that side's toolbars.
+    Dock(String, String, &'static str, usize),
+    /// Leave a dragged toolbar floating with its corner at a window point.
+    Float(String, String, egui::Pos2),
 }
 
 /// Run what a click asked for (all but Load, which the palette's own form handles).
@@ -65,6 +69,12 @@ fn apply(app: &mut CadApp, ctx: &egui::Context, act: Act) {
         Act::Place(path, name, side) => {
             let _ = app.run("cuitoolbar", json!({ "op": "place", "path": path, "name": name, "side": side }));
         }
+        Act::Dock(path, name, side, index) => {
+            let _ = app.run("cuitoolbar", json!({ "op": "place", "path": path, "name": name, "side": side, "index": index }));
+        }
+        Act::Float(path, name, at) => {
+            let _ = app.run("cuitoolbar", json!({ "op": "place", "path": path, "name": name, "side": "float", "x": at.x, "y": at.y }));
+        }
     }
 }
 
@@ -85,70 +95,196 @@ fn place_menu(ui: &mut egui::Ui, path: &str, name: &str, current: &str, act: &mu
     }
 }
 
-/// The toolbars docked on the window's sides, drawn as bars around the drawing. Called once a frame
-/// by the window layout, before the central area.
+/// A toolbar being dragged by its handle.
+#[derive(Clone, Debug)]
+struct Dragging {
+    path: String,
+    name: String,
+    /// The pointer's offset from the toolbar's corner when the drag began.
+    grab: egui::Vec2,
+}
+
+/// Where docked toolbars' handles were last frame, by side: (package, toolbar, handle rect).
+#[derive(Clone, Default)]
+struct Handles(Vec<(String, String, String, egui::Rect)>);
+
+/// Where a drop at `p` puts a toolbar: side, index among that side's toolbars, or a floating corner.
+enum Drop {
+    Side(&'static str, usize),
+    Float(egui::Pos2),
+}
+
+fn drag_id() -> egui::Id {
+    egui::Id::unique("kv-toolbar-drag")
+}
+
+fn handles_id() -> egui::Id {
+    egui::Id::unique("kv-toolbar-handles")
+}
+
+/// The drop target of the pointer at `p`, given last frame's handles and bar areas.
+fn drop_at(ctx: &egui::Context, p: egui::Pos2, grab: egui::Vec2, handles: &Handles, bars: &HashMap<&'static str, egui::Rect>, dragged: &str) -> Drop {
+    let screen = ctx.content_rect();
+    let near = |side: &str, edge: bool| bars.get(side).is_some_and(|r| r.expand(12.0).contains(p)) || edge;
+    let index = |side: &str, by_x: bool| {
+        handles.0.iter().filter(|(s, _, n, _)| s == side && n != dragged).filter(|(_, _, _, r)| if by_x { r.center().x < p.x && (side != "top" || r.center().y < p.y + 14.0) } else { r.center().y < p.y }).count()
+    };
+    if near("top", p.y < screen.top() + 110.0) {
+        // Rows wrap: a handle on an earlier row, or earlier on this row, comes before.
+        let before = handles.0.iter().filter(|(s, _, n, _)| s == "top" && n != dragged).filter(|(_, _, _, r)| r.bottom() < p.y - 4.0 || ((r.center().y - p.y).abs() <= 14.0 && r.center().x < p.x)).count();
+        return Drop::Side("top", before);
+    }
+    if near("left", p.x < screen.left() + 70.0) {
+        return Drop::Side("left", index("left", true));
+    }
+    if near("right", p.x > screen.right() - 70.0) {
+        return Drop::Side("right", index("right", true));
+    }
+    Drop::Float(p - grab)
+}
+
+/// The toolbars docked on the window's sides, drawn as bars around the drawing, and the floating
+/// ones over it. Called once a frame by the window layout, before the central area.
 pub fn docked_bars(app: &mut CadApp, ui: &mut egui::Ui) {
     let loaded = cui::loaded();
+    let ctx = ui.ctx().clone();
+    let visuals = ui.visuals().clone();
     let mut act: Option<Act> = None;
-    let on = |side: &str| -> Vec<(String, Arc<CuiPackage>, Toolbar, String)> {
+    let on = |side: &str| -> Vec<(String, Arc<CuiPackage>, Toolbar, (usize, usize, usize))> {
         let mut out = Vec::new();
-        for l in &loaded {
+        for (li, l) in loaded.iter().enumerate() {
             let Ok(pkg) = &l.package else { continue };
-            for t in pkg.toolbars.iter().filter(|t| l.entry.shown.contains(&t.name) && l.entry.place(&t.name) == side) {
-                out.push((l.entry.path.clone(), pkg.clone(), t.clone(), side.to_string()));
+            for (ti, t) in pkg.toolbars.iter().enumerate().filter(|(_, t)| l.entry.shown.contains(&t.name) && l.entry.place(&t.name) == side) {
+                let (a, b) = l.entry.rank(&t.name, ti);
+                out.push((l.entry.path.clone(), pkg.clone(), t.clone(), (li, a, b)));
             }
         }
+        out.sort_by_key(|(_, _, _, k)| *k);
         out
     };
     let (top, left, right) = (on("top"), on("left"), on("right"));
+    let floating: Vec<(String, Arc<CuiPackage>, Toolbar, (f32, f32))> = loaded
+        .iter()
+        .filter_map(|l| l.package.as_ref().ok().map(|p| (l, p)))
+        .flat_map(|(l, pkg)| {
+            pkg.toolbars.iter().filter(|t| l.entry.shown.contains(&t.name)).filter_map(|t| l.entry.float_at(&t.name).filter(|_| l.entry.place(&t.name) == "float").map(|at| (l.entry.path.clone(), pkg.clone(), t.clone(), at))).collect::<Vec<_>>()
+        })
+        .collect();
+    let dragging: Option<Dragging> = ctx.data(|d| d.get_temp(drag_id()));
+    let old_handles: Handles = ctx.data(|d| d.get_temp(handles_id())).unwrap_or_default();
+    let mut handles = Handles::default();
+    let mut bar_rects: HashMap<&'static str, egui::Rect> = HashMap::new();
     let fill = crate::theme::Tokens::get().chrome;
     let bar_frame = egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(4, 2));
     if !top.is_empty() {
-        egui::Panel::top("kv_user_bars_top").frame(bar_frame).resizable(false).show(ui, |ui| {
+        let r = egui::Panel::top("kv_user_bars_top").frame(bar_frame).resizable(false).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                for (i, (path, pkg, t, side)) in top.iter().enumerate() {
+                for (i, (path, pkg, t, _)) in top.iter().enumerate() {
                     if i > 0 {
                         ui.add_space(6.0);
                     }
-                    grip(ui, path, &t.name, side, &mut act);
+                    let g = grip(ui, path, &t.name, "top", &mut act);
+                    handles.0.push(("top".into(), path.clone(), t.name.clone(), g));
                     toolbar_row(ui, path, pkg, t, &mut act, 0);
                 }
             });
         });
+        bar_rects.insert("top", r.response.rect);
     }
-    for (id, bars, left_side) in [("kv_user_bars_left", &left, true), ("kv_user_bars_right", &right, false)] {
+    for (id, bars, side) in [("kv_user_bars_left", &left, "left"), ("kv_user_bars_right", &right, "right")] {
         if bars.is_empty() {
             continue;
         }
         let w = bars.len() as f32 * (BUTTON + 6.0) + 8.0;
-        let panel = if left_side { egui::Panel::left(id) } else { egui::Panel::right(id) };
-        panel.frame(bar_frame).exact_size(w).resizable(false).show(ui, |ui| {
+        let panel = if side == "left" { egui::Panel::left(id) } else { egui::Panel::right(id) };
+        let r = panel.frame(bar_frame).exact_size(w).resizable(false).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt((id, "scroll")).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                    for (path, pkg, t, side) in bars.iter() {
+                    for (path, pkg, t, _) in bars.iter() {
                         ui.vertical(|ui| {
                             ui.set_width(BUTTON + 2.0);
-                            grip(ui, path, &t.name, side, &mut act);
+                            let g = grip(ui, path, &t.name, side, &mut act);
+                            handles.0.push((side.into(), path.clone(), t.name.clone(), g));
                             toolbar_row(ui, path, pkg, t, &mut act, 0);
                         });
                     }
                 });
             });
         });
+        bar_rects.insert(side, r.response.rect);
+    }
+    for (path, pkg, t, (x, y)) in &floating {
+        let screen = ctx.content_rect();
+        let at = egui::pos2(x.clamp(screen.left(), (screen.right() - 40.0).max(screen.left())), y.clamp(screen.top(), (screen.bottom() - 30.0).max(screen.top())));
+        egui::Area::new(egui::Id::unique("kv-floating-toolbar").with((path, &t.name))).fixed_pos(at).order(egui::Order::Middle).show(&ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    grip(ui, path, &t.name, "float", &mut act);
+                    toolbar_row(ui, path, pkg, t, &mut act, 0);
+                });
+            });
+        });
+    }
+    ctx.data_mut(|d| d.insert_temp(handles_id(), handles));
+
+    // A drag in progress: a ghost at the pointer, and the drop on release.
+    if let Some(drag) = dragging {
+        let pointer = ctx.pointer_latest_pos();
+        let released = ctx.input(|i| i.pointer.any_released() || !i.pointer.any_down());
+        if let Some(p) = pointer {
+            let target = drop_at(&ctx, p, drag.grab, &old_handles, &bar_rects, &drag.name);
+            let hint = match &target {
+                Drop::Side("top", _) => crate::tl!("dock at the top"),
+                Drop::Side("left", _) => crate::tl!("dock on the left"),
+                Drop::Side(_, _) => crate::tl!("dock on the right"),
+                Drop::Float(_) => crate::tl!("floating"),
+            };
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("kv-toolbar-ghost")));
+            let corner = p - drag.grab;
+            let galley = painter.layout_no_wrap(format!("{}  ({hint})", drag.name), egui::FontId::proportional(12.0), visuals.strong_text_color());
+            let rect = egui::Rect::from_min_size(corner, galley.size() + egui::vec2(12.0, 8.0));
+            painter.rect_filled(rect, 4.0, visuals.selection.bg_fill.gamma_multiply(0.85));
+            painter.galley(corner + egui::vec2(6.0, 4.0), galley, visuals.strong_text_color());
+            if released {
+                act = Some(match target {
+                    Drop::Side(side, index) => Act::Dock(drag.path.clone(), drag.name.clone(), side, index),
+                    Drop::Float(at) => Act::Float(drag.path.clone(), drag.name.clone(), at),
+                });
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        if released {
+            ctx.data_mut(|d| d.remove::<Dragging>(drag_id()));
+        }
     }
     if let Some(a) = act {
-        apply(app, ui.ctx(), a);
+        apply(app, &ctx, a);
     }
 }
 
-/// The small handle at a docked toolbar's start: its name on hover, the place menu on right click.
-fn grip(ui: &mut egui::Ui, path: &str, name: &str, side: &str, act: &mut Option<Act>) {
-    let r = ui.add(egui::Label::new(egui::RichText::new("⋮").weak()).sense(egui::Sense::click())).on_hover_text(format!("{name}\n{}", crate::tl!("Right-click to move or hide this toolbar")));
+/// The handle at a toolbar's start: drag it to move the toolbar, right-click it for the place
+/// menu. Returns its rect.
+fn grip(ui: &mut egui::Ui, path: &str, name: &str, side: &str, act: &mut Option<Act>) -> egui::Rect {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(8.0, BUTTON), egui::Sense::click_and_drag());
+    let color = if r.hovered() || r.dragged() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+    for i in 0..4 {
+        let y = rect.top() + 5.0 + i as f32 * 4.5;
+        ui.painter().circle_filled(egui::pos2(rect.center().x - 1.5, y), 1.1, color);
+        ui.painter().circle_filled(egui::pos2(rect.center().x + 1.5, y), 1.1, color);
+    }
+    let r = r.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(format!("{name}\n{}", crate::tl!("Drag to move this toolbar; right-click for more")));
     let label = name.to_string();
     r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    if r.drag_started() {
+        let grab = r.interact_pointer_pos().map_or(egui::Vec2::ZERO, |p| p - rect.min);
+        ui.ctx().data_mut(|d| d.insert_temp(drag_id(), Dragging { path: path.to_string(), name: name.to_string(), grab }));
+    }
     r.context_menu(|ui| place_menu(ui, path, name, side, act));
+    rect
 }
 
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -240,7 +376,13 @@ fn package_section(ui: &mut egui::Ui, l: &LoadedCui, act: &mut Option<Act>) {
         });
         for t in pkg.toolbars.iter().filter(|t| l.entry.shown.contains(&t.name) && l.entry.place(&t.name) == "palette") {
             ui.add_space(2.0);
-            let title = ui.add(egui::Label::new(egui::RichText::new(&t.name).weak()).sense(egui::Sense::click())).on_hover_text(crate::tl!("Right-click to dock or hide this toolbar"));
+            let title = ui
+                .add(egui::Label::new(egui::RichText::new(&t.name).weak()).sense(egui::Sense::click_and_drag()))
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(crate::tl!("Drag onto the drawing's edges to dock this toolbar; right-click for more"));
+            if title.drag_started() {
+                ui.ctx().data_mut(|d| d.insert_temp(drag_id(), Dragging { path: path.clone(), name: t.name.clone(), grab: egui::vec2(4.0, 4.0) }));
+            }
             title.context_menu(|ui| place_menu(ui, &path, &t.name, "palette", act));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);

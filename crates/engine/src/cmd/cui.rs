@@ -28,18 +28,42 @@ pub struct CuiEntry {
     /// Names of the toolbars shown, in the package's order of toolbars.
     #[serde(default)]
     pub shown: Vec<String>,
-    /// Where a shown toolbar sits when not in the palette: toolbar name → "top", "left" or "right".
+    /// Where a shown toolbar sits when not in the palette: toolbar name → "top", "left", "right"
+    /// or "float:X,Y" (floating, its top-left corner at window point X,Y).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub placement: std::collections::BTreeMap<String, String>,
+    /// The order of docked toolbars on their side; a toolbar not listed comes after, in the
+    /// package's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 /// The sides a toolbar can sit on besides the palette.
 pub const SIDES: [&str; 3] = ["top", "left", "right"];
 
 impl CuiEntry {
-    /// Where toolbar `name` sits: "palette", "top", "left" or "right".
+    /// Where toolbar `name` sits: "palette", "top", "left", "right" or "float".
     pub fn place(&self, name: &str) -> &str {
-        self.placement.get(name).map(String::as_str).filter(|p| SIDES.contains(p)).unwrap_or("palette")
+        match self.placement.get(name).map(String::as_str) {
+            Some(p) if SIDES.contains(&p) => p,
+            Some(p) if self.float_at(name).is_some() && p.starts_with("float:") => "float",
+            _ => "palette",
+        }
+    }
+
+    /// Where floating toolbar `name` sits.
+    pub fn float_at(&self, name: &str) -> Option<(f32, f32)> {
+        let (x, y) = self.placement.get(name)?.strip_prefix("float:")?.split_once(',')?;
+        let (x, y) = (x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
+
+    /// Where `name` comes among docked toolbars (smaller first).
+    pub fn rank(&self, name: &str, package_index: usize) -> (usize, usize) {
+        match self.order.iter().position(|n| n == name) {
+            Some(i) => (0, i),
+            None => (1, package_index),
+        }
     }
 }
 
@@ -78,7 +102,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo(),
         CommandSpec::new("cuitoolbar", "Package Toolbars", run_toolbar)
-            .params("{op?: \"list\" (default)|\"show\"|\"hide\"|\"place\", name? (show, hide, place: a toolbar name, or \"*\" for all), side? (place: \"palette\"|\"top\"|\"left\"|\"right\"), path? (the package; default: every package)} → {files: [{path, group, toolbars: [{name, shown, place, buttons}]}]}")
+            .params("{op?: \"list\" (default)|\"show\"|\"hide\"|\"place\", name? (show, hide, place: a toolbar name, or \"*\" for all), side? (place: \"palette\"|\"top\"|\"left\"|\"right\"|\"float\"), x?, y? (float: window point of its corner), index? (top, left, right: its place among that side's toolbars, 0 first; default last), path? (the package; default: every package)} → {files: [{path, group, toolbars: [{name, shown, place, buttons}]}]}")
             .enabled(always)
             .noundo(),
     ]
@@ -262,19 +286,34 @@ fn run_toolbar(_s: &mut Session, p: &Value) -> Result<Value> {
         "show" | "hide" | "place" => {
             let name = str_param(p, "name").ok_or_else(|| bad("cuitoolbar", "`name` is required"))?;
             let side = str_param(p, "side").unwrap_or("palette");
-            if op == "place" && side != "palette" && !SIDES.contains(&side) {
+            if op == "place" && side != "palette" && side != "float" && !SIDES.contains(&side) {
                 return Err(bad("cuitoolbar", format!("unknown side \"{side}\"")));
             }
+            let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+            let float = if side == "float" {
+                let (Some(x), Some(y)) = (num("x"), num("y")) else { return Err(bad("cuitoolbar", "a floating toolbar needs `x` and `y`")) };
+                Some(format!("float:{:.0},{:.0}", x.clamp(-1e5, 1e5), y.clamp(-1e5, 1e5)))
+            } else {
+                None
+            };
+            let index = p.get("index").and_then(Value::as_u64).map(|i| i as usize);
             let mut found = false;
             for e in files.iter_mut().filter(|e| only.is_none_or(|o| same_path(o, &e.path))) {
                 let Ok(pkg) = package(&e.path) else { continue };
                 for t in pkg.toolbars.iter().filter(|t| name == "*" || t.name.eq_ignore_ascii_case(name)) {
                     found = true;
                     if op == "place" {
-                        if side == "palette" {
-                            e.placement.remove(&t.name);
-                        } else {
-                            e.placement.insert(t.name.clone(), side.to_string());
+                        match (&float, side) {
+                            (Some(f), _) => {
+                                e.placement.insert(t.name.clone(), f.clone());
+                            }
+                            (None, "palette") => {
+                                e.placement.remove(&t.name);
+                            }
+                            (None, s) => {
+                                e.placement.insert(t.name.clone(), s.to_string());
+                                reorder(e, &pkg, &t.name, s, index);
+                            }
                         }
                         if !e.shown.contains(&t.name) {
                             e.shown.push(t.name.clone());
@@ -303,6 +342,20 @@ fn run_toolbar(_s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     Ok(json!({ "files": out }))
+}
+
+/// Put `name` at `index` among the toolbars docked on `side` (last when `None` or past the end).
+fn reorder(e: &mut CuiEntry, pkg: &CuiPackage, name: &str, side: &str, index: Option<usize>) {
+    let mut all: Vec<(usize, String)> = pkg.toolbars.iter().enumerate().map(|(i, t)| (i, t.name.clone())).collect();
+    all.sort_by_key(|(i, n)| e.rank(n, *i));
+    let mut order: Vec<String> = all.into_iter().map(|(_, n)| n).filter(|n| n != name).collect();
+    let same: Vec<String> = order.iter().filter(|n| e.shown.contains(n) && e.place(n) == side).cloned().collect();
+    let at = match index.and_then(|i| same.get(i)) {
+        Some(before) => order.iter().position(|n| n == before).unwrap_or(order.len()),
+        None => same.last().and_then(|l| order.iter().position(|n| n == l)).map_or(order.len(), |i| i + 1),
+    };
+    order.insert(at.min(order.len()), name.to_string());
+    e.order = order;
 }
 
 /// Typed CUILOAD: "Enter name of toolbar package to load:".
@@ -352,5 +405,23 @@ mod tests {
         e.placement.insert("B".into(), "ceiling".into());
         assert_eq!(e.place("A"), "top");
         assert_eq!(e.place("B"), "palette");
+        e.placement.insert("C".into(), "float:120,80".into());
+        assert_eq!(e.place("C"), "float");
+        e.placement.insert("D".into(), "float:abc".into());
+        assert_eq!(e.place("D"), "palette");
+    }
+
+    #[test]
+    fn a_toolbar_dropped_between_two_docked_ones_goes_between_them() {
+        let p = CuiPackage { group: "G".into(), toolbars: vec![bar("A", "a", vec![]), bar("B", "b", vec![]), bar("C", "c", vec![])], ..CuiPackage::default() };
+        let mut e = CuiEntry { shown: vec!["A".into(), "B".into(), "C".into()], ..CuiEntry::default() };
+        for n in ["A", "B"] {
+            e.placement.insert(n.into(), "top".into());
+            reorder(&mut e, &p, n, "top", None);
+        }
+        e.placement.insert("C".into(), "top".into());
+        reorder(&mut e, &p, "C", "top", Some(1));
+        let pos = |n: &str| e.order.iter().position(|x| x == n).unwrap();
+        assert!(pos("A") < pos("C") && pos("C") < pos("B"));
     }
 }
