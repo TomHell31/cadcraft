@@ -58,6 +58,8 @@ pub mod blocks_palette;
 pub mod user_toolbars;
 /// KV fork: the Block Gallery palette (gallery catalogues).
 pub mod block_gallery;
+/// KV fork: the Text Library palette (note_*.json phrase libraries).
+pub mod text_library;
 
 pub mod dyngrips;
 pub mod dyninput;

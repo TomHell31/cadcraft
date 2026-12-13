@@ -128,6 +128,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.blocks", "Blocks", &["Window", "Blocks"], None),
     ("ui.dialog.usertoolbars", "My Toolbars", &["Window", "My Toolbars"], None),
     ("ui.dialog.blockgallery", "Block Gallery", &["Window", "Block Gallery"], None),
+    ("ui.dialog.textlibrary", "Text Library", &["Window", "Text Library"], None),
     ("ui.dialog.qselect", "Quick Select...", &[], None),
     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
@@ -169,6 +170,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
         return Some(r);
     }
     if let Some(r) = crate::block_gallery::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::text_library::route(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::attedit::route(app, id, params) {

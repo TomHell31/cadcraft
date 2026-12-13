@@ -578,7 +578,17 @@ fn gallery_word(w: &str) -> bool {
 
 /// Run a button macro of the package at `package` as typed input.
 fn run_macro(app: &mut CadApp, ctx: &egui::Context, package: &str, text: &str) {
-    let mut steps = macro_steps(text).into_iter();
+    // A text library button (`… _note_xxx` with note_xxx.json beside the package) opens the Text
+    // Library; the LISP it would load first is the old tool, which the palette replaces.
+    let all = macro_steps(text);
+    if let Some(file) = all.iter().find_map(|s| match s {
+        MacroStep::Line(l) if !l.starts_with('(') => crate::text_library::library_for(l, package),
+        _ => None,
+    }) {
+        crate::text_library::show(app, ctx, &file);
+        return;
+    }
+    let mut steps = all.into_iter();
     while let Some(step) = steps.next() {
         match step {
             MacroStep::Line(l) if gallery_word(&l) => {
