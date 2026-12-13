@@ -28,6 +28,19 @@ pub struct CuiEntry {
     /// Names of the toolbars shown, in the package's order of toolbars.
     #[serde(default)]
     pub shown: Vec<String>,
+    /// Where a shown toolbar sits when not in the palette: toolbar name → "top", "left" or "right".
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub placement: std::collections::BTreeMap<String, String>,
+}
+
+/// The sides a toolbar can sit on besides the palette.
+pub const SIDES: [&str; 3] = ["top", "left", "right"];
+
+impl CuiEntry {
+    /// Where toolbar `name` sits: "palette", "top", "left" or "right".
+    pub fn place(&self, name: &str) -> &str {
+        self.placement.get(name).map(String::as_str).filter(|p| SIDES.contains(p)).unwrap_or("palette")
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -65,7 +78,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo(),
         CommandSpec::new("cuitoolbar", "Package Toolbars", run_toolbar)
-            .params("{op?: \"list\" (default)|\"show\"|\"hide\", name? (show, hide: a toolbar name, or \"*\" for all), path? (the package; default: every package)} → {files: [{path, group, toolbars: [{name, shown, buttons}]}]}")
+            .params("{op?: \"list\" (default)|\"show\"|\"hide\"|\"place\", name? (show, hide, place: a toolbar name, or \"*\" for all), side? (place: \"palette\"|\"top\"|\"left\"|\"right\"), path? (the package; default: every package)} → {files: [{path, group, toolbars: [{name, shown, place, buttons}]}]}")
             .enabled(always)
             .noundo(),
     ]
@@ -194,7 +207,7 @@ fn describe(entry: &CuiEntry, p: &CuiPackage) -> Value {
         .iter()
         .map(|t| {
             let buttons = t.items.iter().filter(|i| !matches!(i, ToolbarItem::Separator)).count();
-            json!({ "name": t.name, "shown": entry.shown.contains(&t.name), "buttons": buttons })
+            json!({ "name": t.name, "shown": entry.shown.contains(&t.name), "place": entry.place(&t.name), "buttons": buttons })
         })
         .collect();
     json!({ "path": entry.path, "group": p.group, "toolbars": toolbars })
@@ -217,7 +230,7 @@ fn run_load(_s: &mut Session, p: &Value) -> Result<Value> {
             if files.len() >= MAX_FILES {
                 return Err(bad("cuiload", format!("at most {MAX_FILES} toolbar packages")));
             }
-            let e = CuiEntry { path: path.to_string(), shown: top_level(&pkg) };
+            let e = CuiEntry { path: path.to_string(), shown: top_level(&pkg), ..CuiEntry::default() };
             files.push(e.clone());
             e
         }
@@ -246,13 +259,28 @@ fn run_toolbar(_s: &mut Session, p: &Value) -> Result<Value> {
     let mut files = list_files();
     match op {
         "list" => {}
-        "show" | "hide" => {
+        "show" | "hide" | "place" => {
             let name = str_param(p, "name").ok_or_else(|| bad("cuitoolbar", "`name` is required"))?;
+            let side = str_param(p, "side").unwrap_or("palette");
+            if op == "place" && side != "palette" && !SIDES.contains(&side) {
+                return Err(bad("cuitoolbar", format!("unknown side \"{side}\"")));
+            }
             let mut found = false;
             for e in files.iter_mut().filter(|e| only.is_none_or(|o| same_path(o, &e.path))) {
                 let Ok(pkg) = package(&e.path) else { continue };
                 for t in pkg.toolbars.iter().filter(|t| name == "*" || t.name.eq_ignore_ascii_case(name)) {
                     found = true;
+                    if op == "place" {
+                        if side == "palette" {
+                            e.placement.remove(&t.name);
+                        } else {
+                            e.placement.insert(t.name.clone(), side.to_string());
+                        }
+                        if !e.shown.contains(&t.name) {
+                            e.shown.push(t.name.clone());
+                        }
+                        continue;
+                    }
                     e.shown.retain(|n| n != &t.name);
                     if op == "show" {
                         e.shown.push(t.name.clone());
@@ -314,5 +342,15 @@ mod tests {
         let fly = ToolbarItem::Flyout { name: "More".into(), target: "TB_SUB".into(), small_image: None, large_image: None };
         let p = CuiPackage { group: "G".into(), toolbars: vec![bar("Main", "TB_MAIN", vec![fly]), bar("Sub", "TB_SUB", vec![])], ..CuiPackage::default() };
         assert_eq!(top_level(&p), vec!["Main".to_string()]);
+    }
+
+    #[test]
+    fn a_toolbar_with_no_or_an_unknown_side_sits_in_the_palette() {
+        let mut e = CuiEntry::default();
+        assert_eq!(e.place("A"), "palette");
+        e.placement.insert("A".into(), "top".into());
+        e.placement.insert("B".into(), "ceiling".into());
+        assert_eq!(e.place("A"), "top");
+        assert_eq!(e.place("B"), "palette");
     }
 }

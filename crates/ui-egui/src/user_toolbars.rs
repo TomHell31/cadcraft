@@ -40,6 +40,115 @@ enum Act {
     Pick,
     Unload(String),
     Show(String, String, bool),
+    /// Put a toolbar on a side ("top", "left", "right") or back in the palette.
+    Place(String, String, &'static str),
+}
+
+/// Run what a click asked for (all but Load, which the palette's own form handles).
+fn apply(app: &mut CadApp, ctx: &egui::Context, act: Act) {
+    match act {
+        Act::Run(m, path) => run_macro(app, ctx, &path, &m),
+        Act::Pick => {
+            if let Some(path) = app.services.pick_open.as_ref().and_then(|f| f()) {
+                let _ = app.run("cuiload", json!({ "path": path }));
+            }
+        }
+        Act::Load(path) => {
+            let _ = app.run("cuiload", json!({ "path": path }));
+        }
+        Act::Unload(path) => {
+            let _ = app.run("cuiunload", json!({ "path": path }));
+        }
+        Act::Show(path, name, show) => {
+            let _ = app.run("cuitoolbar", json!({ "op": if show { "show" } else { "hide" }, "path": path, "name": name }));
+        }
+        Act::Place(path, name, side) => {
+            let _ = app.run("cuitoolbar", json!({ "op": "place", "path": path, "name": name, "side": side }));
+        }
+    }
+}
+
+/// The right-click menu of a toolbar: where it sits, or hide it.
+fn place_menu(ui: &mut egui::Ui, path: &str, name: &str, current: &str, act: &mut Option<Act>) {
+    ui.label(egui::RichText::new(name).strong());
+    ui.separator();
+    for (side, label) in [("top", crate::tl!("Dock at the top")), ("left", crate::tl!("Dock on the left")), ("right", crate::tl!("Dock on the right")), ("palette", crate::tl!("Show in the palette"))] {
+        if ui.radio(current == side, label).clicked() {
+            *act = Some(Act::Place(path.to_string(), name.to_string(), side));
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button(crate::tl!("Hide")).clicked() {
+        *act = Some(Act::Show(path.to_string(), name.to_string(), false));
+        ui.close();
+    }
+}
+
+/// The toolbars docked on the window's sides, drawn as bars around the drawing. Called once a frame
+/// by the window layout, before the central area.
+pub fn docked_bars(app: &mut CadApp, ui: &mut egui::Ui) {
+    let loaded = cui::loaded();
+    let mut act: Option<Act> = None;
+    let on = |side: &str| -> Vec<(String, Arc<CuiPackage>, Toolbar, String)> {
+        let mut out = Vec::new();
+        for l in &loaded {
+            let Ok(pkg) = &l.package else { continue };
+            for t in pkg.toolbars.iter().filter(|t| l.entry.shown.contains(&t.name) && l.entry.place(&t.name) == side) {
+                out.push((l.entry.path.clone(), pkg.clone(), t.clone(), side.to_string()));
+            }
+        }
+        out
+    };
+    let (top, left, right) = (on("top"), on("left"), on("right"));
+    let fill = crate::theme::Tokens::get().chrome;
+    let bar_frame = egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(4, 2));
+    if !top.is_empty() {
+        egui::Panel::top("kv_user_bars_top").frame(bar_frame).resizable(false).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                for (i, (path, pkg, t, side)) in top.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(6.0);
+                    }
+                    grip(ui, path, &t.name, side, &mut act);
+                    toolbar_row(ui, path, pkg, t, &mut act, 0);
+                }
+            });
+        });
+    }
+    for (id, bars, left_side) in [("kv_user_bars_left", &left, true), ("kv_user_bars_right", &right, false)] {
+        if bars.is_empty() {
+            continue;
+        }
+        let w = bars.len() as f32 * (BUTTON + 6.0) + 8.0;
+        let panel = if left_side { egui::Panel::left(id) } else { egui::Panel::right(id) };
+        panel.frame(bar_frame).exact_size(w).resizable(false).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt((id, "scroll")).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    for (path, pkg, t, side) in bars.iter() {
+                        ui.vertical(|ui| {
+                            ui.set_width(BUTTON + 2.0);
+                            grip(ui, path, &t.name, side, &mut act);
+                            toolbar_row(ui, path, pkg, t, &mut act, 0);
+                        });
+                    }
+                });
+            });
+        });
+    }
+    if let Some(a) = act {
+        apply(app, ui.ctx(), a);
+    }
+}
+
+/// The small handle at a docked toolbar's start: its name on hover, the place menu on right click.
+fn grip(ui: &mut egui::Ui, path: &str, name: &str, side: &str, act: &mut Option<Act>) {
+    let r = ui.add(egui::Label::new(egui::RichText::new("⋮").weak()).sense(egui::Sense::click())).on_hover_text(format!("{name}\n{}", crate::tl!("Right-click to move or hide this toolbar")));
+    let label = name.to_string();
+    r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    r.context_menu(|ui| place_menu(ui, path, name, side, act));
 }
 
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -80,23 +189,12 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
 
     ui.data_mut(|d| d.insert_temp(state_id, st));
     match act {
-        Some(Act::Run(m, path)) => run_macro(app, ui.ctx(), &path, &m),
-        Some(Act::Pick) => {
-            if let Some(path) = app.services.pick_open.as_ref().and_then(|f| f()) {
-                let _ = app.run("cuiload", json!({ "path": path }));
-            }
-        }
         Some(Act::Load(path)) => {
             if app.run("cuiload", json!({ "path": path })).is_ok() {
                 ui.data_mut(|d| d.insert_temp(state_id, State::default()));
             }
         }
-        Some(Act::Unload(path)) => {
-            let _ = app.run("cuiunload", json!({ "path": path }));
-        }
-        Some(Act::Show(path, name, show)) => {
-            let _ = app.run("cuitoolbar", json!({ "op": if show { "show" } else { "hide" }, "path": path, "name": name }));
-        }
+        Some(a) => apply(app, ui.ctx(), a),
         None => {}
     }
 }
@@ -122,18 +220,28 @@ fn package_section(ui: &mut egui::Ui, l: &LoadedCui, act: &mut Option<Act>) {
             ui.menu_button(crate::tl!("Toolbars"), |ui| {
                 for t in &pkg.toolbars {
                     let mut on = l.entry.shown.contains(&t.name);
-                    if ui.checkbox(&mut on, &t.name).changed() {
+                    let place = l.entry.place(&t.name);
+                    let text = match place {
+                        "top" => format!("{} — {}", t.name, crate::tl!("top")),
+                        "left" => format!("{} — {}", t.name, crate::tl!("left")),
+                        "right" => format!("{} — {}", t.name, crate::tl!("right")),
+                        _ => t.name.clone(),
+                    };
+                    let r = ui.checkbox(&mut on, text);
+                    if r.changed() {
                         *act = Some(Act::Show(path.clone(), t.name.clone(), on));
                     }
+                    r.context_menu(|ui| place_menu(ui, &path, &t.name, place, act));
                 }
             });
             if ui.small_button(crate::tl!("Unload")).on_hover_text(path.as_str()).clicked() {
                 *act = Some(Act::Unload(path.clone()));
             }
         });
-        for t in pkg.toolbars.iter().filter(|t| l.entry.shown.contains(&t.name)) {
+        for t in pkg.toolbars.iter().filter(|t| l.entry.shown.contains(&t.name) && l.entry.place(&t.name) == "palette") {
             ui.add_space(2.0);
-            ui.weak(&t.name);
+            let title = ui.add(egui::Label::new(egui::RichText::new(&t.name).weak()).sense(egui::Sense::click())).on_hover_text(crate::tl!("Right-click to dock or hide this toolbar"));
+            title.context_menu(|ui| place_menu(ui, &path, &t.name, "palette", act));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                 toolbar_row(ui, &path, &pkg, t, act, 0);

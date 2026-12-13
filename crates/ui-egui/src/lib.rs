@@ -1404,6 +1404,10 @@ impl CadApp {
             chrome::file_tabs(self, ui);
         }
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        if has_doc {
+            // KV fork: toolbars of .cuix packages docked around the drawing.
+            user_toolbars::docked_bars(self, ui);
+        }
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
