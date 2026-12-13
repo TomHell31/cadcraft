@@ -197,11 +197,14 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     ui.data_mut(|d| d.insert_temp(state_id(), st));
     if let Some(e) = place {
-        let lisp = place_lisp(&e);
         if app.session.current_prompt().is_some() {
             app.session.cancel();
         }
-        if let Some(err) = app.cmdline(&lisp) {
+        // A bare expression typed at the command line cannot ask for a point; a LISP command can,
+        // so the placement is defined as one and then run by name.
+        if let Some(err) = app.cmdline(&place_lisp(&e)) {
+            app.set_status(err);
+        } else if let Some(err) = app.cmdline(PLACE_COMMAND) {
             app.set_status(err);
         }
     }
@@ -222,12 +225,16 @@ fn lisp_string(s: &str) -> String {
     out
 }
 
-/// The LISP that places `e` as the KV-CAD note tools did: a point, then a TEXT on layer TEXT
-/// (made if missing, colour 60) at height × USERI4 / 1000, then ROTATE about the point.
+/// The LISP command that places the phrase `place_lisp` defined.
+const PLACE_COMMAND: &str = "KV_TEXTLIB_PLACE";
+
+/// The LISP that defines KV_TEXTLIB_PLACE for `e`, placing it as the KV-CAD note tools did: a
+/// point, then a TEXT on layer TEXT (made if missing, colour 60) at height × USERI4 / 1000, then
+/// ROTATE about the point.
 pub(crate) fn place_lisp(e: &Entry) -> String {
     format!(
         concat!(
-            "(progn (setq kv:p (getpoint \"\\nInsert point: \")) (if kv:p (progn ",
+            "(defun c:KV_TEXTLIB_PLACE ( / kv:p kv:s) (setq kv:p (getpoint \"\\nInsert point: \")) (if kv:p (progn ",
             "(if (null (tblsearch \"LAYER\" \"TEXT\")) (command \"_.LAYER\" \"_N\" \"TEXT\" \"_C\" \"60\" \"TEXT\" \"\")) ",
             "(setq kv:s (getvar \"USERI4\")) (if (or (null kv:s) (<= kv:s 0)) (setq kv:s 50)) ",
             "(entmake (list '(0 . \"TEXT\") '(8 . \"TEXT\") (cons 10 kv:p) (cons 40 (/ (* kv:s {h}) 1000.0)) (cons 41 {w}) (cons 1 {t}) '(50 . 0.0) (cons 7 (getvar \"TEXTSTYLE\")))) ",
